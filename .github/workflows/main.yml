@@ -1,43 +1,25 @@
-
 name: CI
 
 # Run tests on pull requests and when changes are directly
 # commited to master.
-on:
-  push:
-    branches: [ master ]
-  pull_request:
-    branches:
-      - master
-      # run the CI also on PRs that are based on branches starting with pr/...
-      - 'pr/**'
-  schedule:
-    - cron: 1 1 * * *
-  workflow_dispatch:
-    inputs:
-      debug_enabled:
-        type: boolean
-        description: 'Run the build with tmate debugging enabled (https://github.com/marketplace/actions/debugging-with-tmate)'
-        required: false
-        default: false
-
+on: push
 jobs:
   # Determine the latest go versions
   go-versions:
-    runs-on: ubuntu-latest
+    runs-on: puzl-ubuntu-latest
     steps:
-    - id: go-versions
-      run: |
-        curl -s 'https://go.dev/dl/?mode=json' -o go-latest.json
-        curl -s 'https://go.dev/dl/?mode=json&include=all' -o go-all.json
+      - id: go-versions
+        run: |
+          curl -s 'https://go.dev/dl/?mode=json' -o go-latest.json
+          curl -s 'https://go.dev/dl/?mode=json&include=all' -o go-all.json
 
-        LATEST=$(jq -r '.[0]|.version' go-latest.json)
-        PREV=$(jq -r '.[1]|.version' go-latest.json)
-        UNSTABLE=$(jq -r '.[0]|.version' go-all.json)
+          LATEST=$(jq -r '.[0]|.version' go-latest.json)
+          PREV=$(jq -r '.[1]|.version' go-latest.json)
+          UNSTABLE=$(jq -r '.[0]|.version' go-all.json)
 
-        echo "latest=${LATEST#go}" >> $GITHUB_OUTPUT
-        echo "prev=${PREV#go}" >> $GITHUB_OUTPUT
-        echo "unstable=${UNSTABLE#go}" >> $GITHUB_OUTPUT
+          echo "latest=${LATEST#go}" >> $GITHUB_OUTPUT
+          echo "prev=${PREV#go}" >> $GITHUB_OUTPUT
+          echo "unstable=${UNSTABLE#go}" >> $GITHUB_OUTPUT
     outputs:
       latest: ${{ steps.go-versions.outputs.latest }}
       prev: ${{ steps.go-versions.outputs.prev }}
@@ -46,70 +28,75 @@ jobs:
   # Run static/code-quality checks
   check:
     needs: go-versions
-    runs-on: ubuntu-latest
+    runs-on: puzl-ubuntu-latest
     steps:
-    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-    - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
-      with:
-        go-version: ${{ needs.go-versions.outputs.latest }}
-    - name: Install revive
-      run: go install github.com/mgechev/revive@latest
-    - name: Run checks
-      run: make check
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: ${{ needs.go-versions.outputs.latest }}
+      - name: Install revive
+        run: go install github.com/mgechev/revive@latest
+      - name: Run checks
+        run: make check
 
   # Run the test suite in a container per-ceph-codename
   test-suite:
-    name: test-suite (${{ matrix.ceph_version }}${{ matrix.go_version != needs.go-versions.outputs.latest && format(', go{0}', matrix.go_version) || '' }})
+    name: test-suite (${{ matrix.ceph_version }}${{ matrix.go_version != 
+      needs.go-versions.outputs.latest && format(', go{0}', matrix.go_version) 
+      || '' }})
     needs: go-versions
-    runs-on: ubuntu-latest
+    runs-on: puzl-ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         ceph_version:
-        - "octopus"
-        - "pacific"
-        - "quincy"
-        - "reef"
-        - "squid"
+          - "octopus"
+          - "pacific"
+          - "quincy"
+          - "reef"
+          - "squid"
       # - "tentacle"
-        - "pre-reef"
-        - "pre-squid"
-        - "pre-tentacle"
-        - "main"
+          - "pre-reef"
+          - "pre-squid"
+          - "pre-tentacle"
+          - "main"
         go_version:
-        - ${{ needs.go-versions.outputs.latest }}
+          - ${{ needs.go-versions.outputs.latest }}
         include:
-        - ceph_version: "squid"
-          go_version: ${{ needs.go-versions.outputs.prev }}
-        - ceph_version: "squid"
-          go_version: ${{ needs.go-versions.outputs.unstable }}
+          - ceph_version: "squid"
+            go_version: ${{ needs.go-versions.outputs.prev }}
+          - ceph_version: "squid"
+            go_version: ${{ needs.go-versions.outputs.unstable }}
     steps:
-    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-    - name: Set cores to get stored as "core"
-      run:  sudo bash -c 'echo "core" > /proc/sys/kernel/core_pattern'
-    - name: Run tests
-      run: make test-containers-test "CEPH_VERSION=${{ matrix.ceph_version }}" "GO_VERSION=${{ matrix.go_version }}" "RESULTS_DIR=$PWD/_results"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Set cores to get stored as "core"
+        run: sudo bash -c 'echo "core" > /proc/sys/kernel/core_pattern'
+      - name: Run tests
+        run: make test-containers-test "CEPH_VERSION=${{ matrix.ceph_version }}"
+          "GO_VERSION=${{ matrix.go_version }}" "RESULTS_DIR=$PWD/_results"
     # As an example, one can enable tmate debugging of manually-triggered
     # workflows if the input option was provided
     # - name: Setup tmate session
     #  uses: mxschmitt/action-tmate@v3
     #  if: ${{ github.event_name == 'workflow_dispatch' && inputs.debug_enabled }}
-    - name: Clean up test containers
-      if: always()
-      run: make test-containers-clean "CEPH_VERSION=${{ matrix.ceph_version }}"
-    - name: Archive test results
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: "go-ceph-results-${{ matrix.ceph_version }}-${{ matrix.go_version }}"
-        path: |
-          _results/
-        retention-days: 30
-    - name: Check API Versions and Aging
-      if: always()
-      run: |
-        if [ -f _results/implements.json ]; then
-          ./contrib/apiage.py
-        else
-          echo "Skipping apiage check"
-        fi
+      - name: Clean up test containers
+        if: always()
+        run: make test-containers-clean "CEPH_VERSION=${{ matrix.ceph_version 
+          }}"
+      - name: Archive test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: "go-ceph-results-${{ matrix.ceph_version }}-${{ matrix.go_version
+            }}"
+          path: |
+            _results/
+          retention-days: 30
+      - name: Check API Versions and Aging
+        if: always()
+        run: |
+          if [ -f _results/implements.json ]; then
+            ./contrib/apiage.py
+          else
+            echo "Skipping apiage check"
+          fi
